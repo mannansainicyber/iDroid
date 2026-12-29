@@ -495,7 +495,8 @@ class Host {
     if (ram_size_) config.memory_map = &ram_map;
     RvgStatus status = rvg_graphics_device_create(&config, &device_);
     if (status != RVG_OK || !device_) {
-      say("no graphics device (status %u)", status);
+      const char* msg = rvg_status_message(status);
+      say("no graphics device (status %u: %s)", status, msg && *msg ? msg : "unknown");
       return false;
     }
     region_ = static_cast<volatile uint8_t*>(rvg_graphics_device_region(device_, &size_));

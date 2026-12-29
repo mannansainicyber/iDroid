@@ -101,6 +101,21 @@ class MemWarm {
   void start(std::string cache_dir = {}) {
     std::lock_guard<std::mutex> hold(lock_);
     if (started_) return;
+    auto apply_mb_env = [this](const char* name, uint64_t* target_bytes, uint64_t max_mb) {
+      const char* text = getenv(name);
+      if (!text || !*text) return;
+      char* end = nullptr;
+      errno = 0;
+      const unsigned long long mb = strtoull(text, &end, 10);
+      if (errno != 0 || !end || *end != '\0' || mb > max_mb) {
+        if (say_) say_("warm: ignoring invalid %s=%s (expected 0..%llu MiB)",
+                       name, text, static_cast<unsigned long long>(max_mb));
+        return;
+      }
+      *target_bytes = mb << 20;
+    };
+    apply_mb_env("IDROID_WARM_CACHE_MB", &policy_.max_cache_bytes, 1024);
+    apply_mb_env("IDROID_WARM_SURFACE_MB", &policy_.max_surface_warm_bytes, 1024);
     if (cache_dir.empty()) {
       const char* env = getenv("XDG_CACHE_HOME");
       if (env && *env) cache_dir = env;
@@ -321,7 +336,7 @@ class MemWarm {
               std::lock_guard<std::mutex> hold(lock_);
               provider = surface_provider_;
             }
-            if (provider.snapshot) {
+            if (provider.snapshot && policy_.max_surface_warm_bytes > 0) {
               int sfd = -1;
               uint64_t sbase = 0, ssize = 0;
               std::vector<idroid::swap_warm::MemfdRange> ranges;

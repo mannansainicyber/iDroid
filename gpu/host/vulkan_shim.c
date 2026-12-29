@@ -137,12 +137,22 @@ static void open_loader(void) {
         loader = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, NULL, hooks, dir,
                                             name, NULL, NULL);
     if (loader) {
-        fprintf(stderr, "libidroid_vulkan: the driver %s%s\n", dir, name);
+        fprintf(stderr, "libidroid_vulkan: the driver %s%s\n", dir ? dir : "", name);
     } else {
-        if (dir) fprintf(stderr, "libidroid_vulkan: no driver %s%s: the system's\n", dir, name);
+        if (dir) fprintf(stderr, "libidroid_vulkan: no driver %s%s: trying system libvulkan.so\n", dir, name);
         loader = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+        if (!loader) {
+            const char* err = dlerror();
+            fprintf(stderr, "libidroid_vulkan: failed to open libvulkan.so: %s\n", err ? err : "unknown");
+        }
     }
-    if (loader) target = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
+    if (loader) {
+        target = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
+        if (!target) {
+            const char* err = dlerror();
+            fprintf(stderr, "libidroid_vulkan: missing vkGetInstanceProcAddr: %s\n", err ? err : "unknown");
+        }
+    }
     if (target) target = vulkan_adapt(target);
 }
 
@@ -153,7 +163,10 @@ static VkResult VKAPI_CALL verify_panvk_create_device(VkPhysicalDevice phys,
                                                       const VkDeviceCreateInfo* info,
                                                       const VkAllocationCallbacks* alloc,
                                                       VkDevice* dev) {
-    if (!real_get_props2) return VK_ERROR_INCOMPATIBLE_DRIVER;
+    if (!real_get_props2) {
+        fprintf(stderr, "libidroid_vulkan: missing vkGetPhysicalDeviceProperties2; refusing\n");
+        return VK_ERROR_INCOMPATIBLE_DRIVER;
+    }
     VkPhysicalDeviceDriverProperties drv = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
     };
@@ -168,7 +181,15 @@ static VkResult VKAPI_CALL verify_panvk_create_device(VkPhysicalDevice phys,
                 (unsigned)drv.driverID, props.properties.deviceName);
         return VK_ERROR_INCOMPATIBLE_DRIVER;
     }
-    return real_create_device(phys, info, alloc, dev);
+    VkResult r = real_create_device(phys, info, alloc, dev);
+    if (r != VK_SUCCESS) {
+        const uint32_t ver = props.properties.apiVersion;
+        fprintf(stderr,
+                "libidroid_vulkan: vkCreateDevice failed (%d) on %s (driverID=%u %s, api=%u.%u.%u)\n",
+                (int)r, props.properties.deviceName, (unsigned)drv.driverID, drv.driverName,
+                ver >> 22, (ver >> 12) & 0x3ffu, ver & 0xfffu);
+    }
+    return r;
 }
 
 __attribute__((visibility("default"))) PFN_vkVoidFunction VKAPI_CALL

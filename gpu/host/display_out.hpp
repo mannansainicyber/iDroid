@@ -57,6 +57,16 @@ class DisplayOut {
     width_ = width, height_ = height, relay_ = relay;
     const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
+    const char* overlay_env = getenv("IDROID_PANVK_OVERLAY");
+    panvk_overlay_ = overlay_env && *overlay_env && strcmp(overlay_env, "0") != 0;
+    panvk_fence_ms_ = parse_env_int("IDROID_PANVK_FENCE_MS", 500, 1, 60000);
+    max_images_ = parse_env_int("IDROID_DISPLAY_IMAGES", kImages, 3, kImages);
+    if (panvk_) {
+      say_("the display: PanVK mode (overlay=%d, fence_ms=%d, images=%d)",
+           panvk_overlay_ ? 1 : 0, panvk_fence_ms_, max_images_);
+    } else if (max_images_ != kImages) {
+      say_("the display: image count override=%d", max_images_);
+    }
     reader_ = make_reader(&window_);
     if (!reader_) return false;
     const pid_t parent = display_socket::direct_parent(getenv("IDROID_DISPLAY_DIRECT"), relay.c_str());
@@ -168,6 +178,20 @@ class DisplayOut {
   // 120 Hz presentation with async release-fence feedback can legitimately keep 5-6 images
   // in flight at once (app/jni/display.c caches up to kBuffers = 16).
   static constexpr int32_t kImages = 8;
+
+  int parse_env_int(const char* name, int fallback, int min_val, int max_val) const {
+    const char* text = getenv(name);
+    if (!text || !*text) return fallback;
+    char* end = nullptr;
+    const long val = strtol(text, &end, 10);
+    if (!end || *end || val < min_val || val > max_val) {
+      say_("the display: ignoring invalid %s=%s (expected %d..%d; using %d)",
+           name, text, min_val, max_val, fallback);
+      return fallback;
+    }
+    return static_cast<int>(val);
+  }
+
   // One ID scheme per link. Android 11 has no AHardwareBuffer_getId.
   using GetId = int (*)(const AHardwareBuffer*, uint64_t*);
   const GetId get_id_ = reinterpret_cast<GetId>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
@@ -175,13 +199,15 @@ class DisplayOut {
   AImageReader* make_reader(ANativeWindow** window) {
     // On ARM Mali with PanVK over mali_kbase, COMPOSER_OVERLAY selects vendor AFBC/tiled
     // layouts that SurfaceFlinger shows black; linear uncompressed buffers stay zero-copy.
-    const uint64_t usage = panvk_
+    // IDROID_PANVK_OVERLAY=1 opts back into COMPOSER_OVERLAY for Exynos/SurfaceFlinger testing.
+    const bool linear_panvk = panvk_ && !panvk_overlay_;
+    const uint64_t usage = linear_panvk
         ? (AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
            AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
         : (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
     AImageReader* reader = nullptr;
     media_status_t result = AImageReader_newWithUsage(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
-                                                      AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader);
+                                                      AIMAGE_FORMAT_RGBA_8888, usage, max_images_, &reader);
     if (result != AMEDIA_OK || !reader) {
       say_("the display: no image reader (%d)", result);
       return nullptr;
@@ -309,10 +335,12 @@ class DisplayOut {
   // The reader's thread: a frame the library presented.
   void image_available(AImageReader* source) {
     std::unique_lock<std::mutex> hold(lock_);
-    if (source == reader_ && held_.size() == kImages) {
+    if (source == reader_ && held_.size() == static_cast<size_t>(max_images_)) {
       // SurfaceFlinger may still be scanning out the oldest image.
       ++waited_;
-      image_released_.wait(hold, [&] { return held_.size() < kImages || retired_ || source != reader_; });
+      image_released_.wait(hold, [&] {
+        return held_.size() < static_cast<size_t>(max_images_) || retired_ || source != reader_;
+      });
     }
     // The new producer may draw before the replacement call returns. Drain its
     // frames while there is no link. Never acquire from the retired reader.
@@ -341,8 +369,8 @@ class DisplayOut {
     if (panvk_ && fence >= 0) {
       ++panvk_polling_;
       hold.unlock();
-      constexpr auto kPanvkFenceTimeout = std::chrono::milliseconds(500);
-      const auto deadline = std::chrono::steady_clock::now() + kPanvkFenceTimeout;
+      const auto panvk_fence_timeout = std::chrono::milliseconds(panvk_fence_ms_);
+      const auto deadline = std::chrono::steady_clock::now() + panvk_fence_timeout;
       pollfd p = {fence, POLLIN, 0};
       int waited = 0;
       for (;;) {
@@ -679,6 +707,9 @@ class DisplayOut {
   uint32_t width_ = 0, height_ = 0;
   std::string relay_;
   bool panvk_ = false;
+  bool panvk_overlay_ = false;
+  int panvk_fence_ms_ = 500;
+  int32_t max_images_ = kImages;
   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
   DisplayGate gate_;
   DisplayPace pace_;

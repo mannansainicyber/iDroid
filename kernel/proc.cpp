@@ -2124,26 +2124,28 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
     // warm for instant switching and SpringBoard scene-snapshot transitions, while keeping
     // helper .apps bounded separately and dropping smoothly under tighter RAM pressure.
     const int ram_gb = static_cast<int>((total_kb + 512L * 1024) / (1024L * 1024));
+    const bool low_ram = ram_gb <= 6;
     if (pct < levels.severe_pct) {
       p.keep_suspended_apps = 1;
       p.keep_suspended_helpers = 0;
       p.min_suspended_ns = 15 * kSec;
       p.swap_budget = 4;
     } else if (pct < levels.ondemand_pct) {
-      p.keep_suspended_apps = std::clamp((ram_gb + 1) / 3, 2, 6);
+      p.keep_suspended_apps = low_ram ? 1 : std::clamp((ram_gb + 1) / 3, 2, 6);
       p.keep_suspended_helpers = 0;
-      p.min_suspended_ns = 45 * kSec;
+      p.min_suspended_ns = (low_ram ? 30 : 45) * kSec;
       p.swap_budget = 4;
     } else if (hidden_long && (swap_used_pct >= 25 || pct < 30)) {
-      p.keep_suspended_apps = pct < 18 ? std::clamp((ram_gb + 1) / 3, 2, 6)
-                                       : std::clamp((ram_gb + 1) / 2, 3, 9);
+      p.keep_suspended_apps = low_ram ? 2
+                                      : pct < 18 ? std::clamp((ram_gb + 1) / 3, 2, 6)
+                                                 : std::clamp((ram_gb + 1) / 2, 3, 9);
       p.keep_suspended_helpers = 0;
-      p.min_suspended_ns = 60 * kSec;
+      p.min_suspended_ns = (low_ram ? 45 : 60) * kSec;
       p.swap_budget = 4;
     } else if (swap_used_pct >= 40 && pct < 35) {
-      p.keep_suspended_apps = std::clamp((ram_gb * 3 + 2) / 4, 4, 12);
-      p.keep_suspended_helpers = 1;
-      p.min_suspended_ns = 180 * kSec;
+      p.keep_suspended_apps = low_ram ? 2 : std::clamp((ram_gb * 3 + 2) / 4, 4, 12);
+      p.keep_suspended_helpers = low_ram ? 0 : 1;
+      p.min_suspended_ns = (low_ram ? 90 : 180) * kSec;
       p.swap_budget = 4;
     }
   }

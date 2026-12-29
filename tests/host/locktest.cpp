@@ -737,14 +737,18 @@ int main() {
         printf("swap_pressure_policy(severe 12GB): FAILED\n");
         failures++;
       }
-      // Scaling across RAM tiers: 6 GB (5.7M kB, ram_gb=5) vs 8 GB (7.8M kB, ram_gb=7) vs 16 GB (15.5M kB, ram_gb=15).
+      // Scaling across RAM tiers: 6 GB (5.7M kB, ram_gb=5, low_ram) vs 8 GB (7.8M kB, ram_gb=7)
+      // vs 16 GB (15.5M kB, ram_gb=15).
       const auto fg6 = proc::swap_pressure_policy(5700000, 1500000, 6000000, 3000000, 0, false, 120);
       const auto bg6 = proc::swap_pressure_policy(5700000, 1500000, 6000000, 4000000, 35 * kSec, false, 120);
       const auto fg8 = proc::swap_pressure_policy(7800000, 2000000, 8000000, 4000000, 0, false, 120);
       const auto bg8 = proc::swap_pressure_policy(7800000, 2000000, 8000000, 5500000, 35 * kSec, false, 120);
       const auto fg16 = proc::swap_pressure_policy(15500000, 4000000, 16000000, 8000000, 0, false, 120);
       const auto bg16 = proc::swap_pressure_policy(15500000, 4000000, 16000000, 11000000, 35 * kSec, false, 120);
-      if (fg6.keep_suspended_apps != 4 || bg6.keep_suspended_apps != 3 ||
+      if (fg6.keep_suspended_apps != 2 || fg6.keep_suspended_helpers != 0 ||
+          fg6.min_suspended_ns != 90 * kSec ||
+          bg6.keep_suspended_apps != 2 || bg6.keep_suspended_helpers != 0 ||
+          bg6.min_suspended_ns != 45 * kSec ||
           fg8.keep_suspended_apps != 5 || bg8.keep_suspended_apps != 4 ||
           fg16.keep_suspended_apps != 11 || bg16.keep_suspended_apps != 8) {
         printf("swap_pressure_policy(ram scaling): FAILED (6G=%d/%d 8G=%d/%d 16G=%d/%d)\n",
@@ -752,6 +756,32 @@ int main() {
                fg8.keep_suspended_apps, bg8.keep_suspended_apps,
                fg16.keep_suspended_apps, bg16.keep_suspended_apps);
         failures++;
+      }
+      // SM-A336E (Galaxy A33 5G, MemTotal: 5518072 kB, ram_gb=5, ondemand_pct=23%, severe_pct=11%):
+      // tighter low-RAM retention and suspension age across pressure bands.
+      {
+        constexpr long kA33TotalKb = 5518072;
+        const auto a33_levels = proc::shed_levels(kA33TotalKb);
+        const auto a33_calm = proc::swap_pressure_policy(kA33TotalKb, 1800000, 4194304, 3800000, 0, false, 100);
+        const auto a33_swap = proc::swap_pressure_policy(kA33TotalKb, 1500000, 4194304, 1500000, 0, false, 120);
+        const auto a33_bg = proc::swap_pressure_policy(kA33TotalKb, 1500000, 4194304, 2000000, 35 * kSec, false, 120);
+        const auto a33_low = proc::swap_pressure_policy(kA33TotalKb, 1100000, 4194304, 3800000, 0, false, 120);
+        const auto a33_sev = proc::swap_pressure_policy(kA33TotalKb, 500000, 4194304, 3800000, 0, false, 120);
+        if (a33_levels.ondemand_pct != 23 || a33_levels.severe_pct != 11 ||
+            a33_calm.keep_suspended_apps != -1 || a33_calm.keep_suspended_helpers != -1 ||
+            a33_calm.swap_budget != 0 ||
+            a33_swap.keep_suspended_apps != 2 || a33_swap.keep_suspended_helpers != 0 ||
+            a33_swap.min_suspended_ns != 90 * kSec || a33_swap.swap_budget != 4 ||
+            a33_bg.keep_suspended_apps != 2 || a33_bg.keep_suspended_helpers != 0 ||
+            a33_bg.min_suspended_ns != 45 * kSec || a33_bg.swap_budget != 4 ||
+            !a33_bg.elevated_pressure ||
+            a33_low.keep_suspended_apps != 1 || a33_low.keep_suspended_helpers != 0 ||
+            a33_low.min_suspended_ns != 30 * kSec || a33_low.swap_budget != 4 ||
+            a33_sev.keep_suspended_apps != 1 || a33_sev.keep_suspended_helpers != 0 ||
+            a33_sev.min_suspended_ns != 15 * kSec || a33_sev.swap_budget != 4) {
+          printf("swap_pressure_policy(SM-A336E 5518072 kB): FAILED\n");
+          failures++;
+        }
       }
       if (!proc::is_protected_daemon("/usr/libexec/idroid-location") ||
           !proc::is_protected_daemon("/usr/libexec/idroid-cellular") ||
@@ -1055,6 +1085,7 @@ int main() {
           proc::is_sheddable_suspended_app("/Applications/PosterBoard.app/PosterBoard", true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_app("/Applications/InputUI.app/InputUI", true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_app("/Applications/Spotlight.app/Spotlight", true, t0 - 120 * kSec, t0, 60 * kSec) ||
+          proc::is_sheddable_suspended_app("/System/Library/CoreServices/Carousel.app/Carousel", true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_app(widget_renderer, true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_app(sticker_picker, true, t0 - 120 * kSec, t0, 60 * kSec) ||
           proc::is_sheddable_suspended_app(safari_vs, true, t0 - 120 * kSec, t0, 60 * kSec) ||
